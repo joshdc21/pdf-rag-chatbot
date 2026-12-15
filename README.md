@@ -1,8 +1,8 @@
 # PDF Q&A Chatbot (Conversational RAG)
 
-A web-based conversational Retrieval-Augmented Generation (RAG) assistant built with **Streamlit**, **Google Gemini API**, **Supabase** (Auth, Storage, and pgvector Vector Store), and **SentenceTransformers**.
+A web-based conversational Retrieval-Augmented Generation (RAG) assistant built with **Next.js (React)**, **PostgreSQL + pgvector**, the **Google Gemini API**, and **all-MiniLM-L6-v2** embeddings running locally in Node.
 
-The application allows authenticated users to upload, manage (rename/delete), and search through PDF documents with multi-turn conversational AI context, automatic query rewriting, and interactive page-level citations.
+Signed-in users can upload, rename, delete and search their own PDF documents. The chat keeps multi-turn context, rewrites follow-up questions automatically, and cites the exact PDF page.
 
 ![Application Preview](app.png)
 
@@ -10,141 +10,136 @@ The application allows authenticated users to upload, manage (rename/delete), an
 
 ## Features
 
-- **User Authentication**: Secure user sign-up, sign-in, and session management using Supabase Auth.
-- **Document Management**:
-  - Multi-file PDF upload directly via the Streamlit interface.
-  - PDF storage in Supabase Storage (`pdfs` bucket) isolated per user.
-  - Document renaming and deletion with synchronized storage and database updates.
-  - SHA-256 content hashing to skip duplicate document processing and update modified files.
-- **Vector Search & Embeddings**:
-  - Text extraction page-by-page using `pypdf` and chunking with LangChain's `RecursiveCharacterTextSplitter`.
-  - Embeddings generated using `sentence-transformers` (`all-MiniLM-L6-v2`).
-  - Vector similarity search powered by Supabase PostgreSQL (`pgvector` / `match_documents` RPC).
-- **Conversational RAG & Query Rewriting**:
-  - Follow-up questions are automatically rewritten into standalone search queries using `gemini-2.5-flash` and conversation history.
-  - Answers are strictly grounded in retrieved PDF context to prevent hallucinations.
-- **Clickable Signed Citations**: Assistant responses include clickable citation links (`[filename.pdf - Page X]`) generated via signed Supabase URLs targeting the exact PDF page.
-- **Retrieval Evaluation Suite**: Automated benchmark script (`evaluate_rag.py`) to measure `Hit@k` retrieval accuracy across test question sets.
-- **CLI & ChromaDB Support**: CLI ingestion and local vector database support (`chromadb.PersistentClient`) in `pdf_reader.py`.
+- **User authentication**: email/password sign-up and login with [Auth.js](https://authjs.dev) (bcrypt password hashes stored in PostgreSQL, JWT session cookie).
+- **Document management**
+  - Upload several PDFs at once from the sidebar.
+  - PDFs are stored on disk per user (`uploads/<userId>/`) and served only to their owner.
+  - Rename and delete keep the database and the files in sync.
+  - A SHA-256 content hash skips re-processing an unchanged PDF and re-indexes one that changed.
+- **Vector search & embeddings**
+  - Page-by-page text extraction with `unpdf` (pdf.js), chunked by LangChain's `RecursiveCharacterTextSplitter` (500 chars, 50 overlap).
+  - Embeddings come from `all-MiniLM-L6-v2` (384 dims) via `@huggingface/transformers`, running locally with no embedding API.
+  - Cosine-similarity search in PostgreSQL with `pgvector` (HNSW index), always scoped to the signed-in user.
+- **Conversational RAG & query rewriting**: follow-up questions are rewritten into standalone search queries by `gemini-2.5-flash`. Answers are grounded strictly in the retrieved chunks.
+- **Clickable citations**: `[file.pdf - Page X]` citations become links that open the PDF at that page.
+- **Retrieval evaluation**: `npm run eval` measures `Hit@k` on a fixed question set.
 
 ---
 
-## Project Structure
+## Architecture
 
 ```text
-├── app.py                  # Main Streamlit web application entry point
-├── login.py                # Streamlit login page component
-├── pages/
-│   └── signup.py           # Streamlit signup page component
-├── pdf_reader.py           # RAG logic, text extraction, query rewriting, Supabase & ChromaDB handlers
-├── embedding.py            # SentenceTransformer model wrapper (all-MiniLM-L6-v2)
-├── supabase_client.py      # Supabase client initialization using Streamlit secrets
-├── evaluate_rag.py         # Automated evaluation script testing retrieval accuracy (Hit@k)
-├── style.css               # Custom CSS styling for the Streamlit frontend
-├── PRD.md                  # Product Requirement Document
-├── documents/              # Directory for local sample PDFs (used by CLI mode)
-├── .streamlit/
-│   ├── config.toml         # Streamlit UI configuration
-│   └── secrets.toml        # Supabase API credentials (URL & Key)
-└── .env                    # Environment variables (Google Gemini API Key)
+Browser (React UI)
+   │  fetch / Auth.js cookie
+   ▼
+Next.js App Router (Node runtime)
+   ├─ /api/auth/*            Auth.js (credentials)
+   ├─ /api/signup            create user
+   ├─ /api/documents         list / upload + ingest
+   ├─ /api/documents/[name]  rename / delete
+   ├─ /api/files/[name]      serve the user's PDF
+   └─ /api/chat              rewrite → retrieve → Gemini answer
+        │                      │
+        ▼                      ▼
+   PostgreSQL + pgvector   uploads/<userId>/*.pdf
+   (users, documents, chunks)
+```
+
+## Project structure
+
+```text
+├── docker-compose.yml        # PostgreSQL 17 + pgvector
+├── db/schema.sql             # tables & indexes (auto-applied on first start)
+├── scripts/evaluate-rag.ts   # Hit@k retrieval evaluation
+├── documents/                # sample PDFs used by the evaluation
+└── src/
+    ├── auth.ts               # Auth.js configuration
+    ├── app/
+    │   ├── page.tsx          # main chat page (server component, auth-gated)
+    │   ├── login/, signup/   # auth pages
+    │   ├── api/...           # route handlers (see Architecture)
+    │   └── globals.css       # styling
+    ├── components/           # ChatApp, Sidebar, DocumentItem, AuthForm
+    └── lib/
+        ├── db.ts             # pg connection pool + transactions
+        ├── embedding.ts      # all-MiniLM-L6-v2 feature extraction
+        ├── pdf.ts            # text extraction + content hash
+        ├── chunk.ts          # text splitter
+        ├── documents.ts      # ingest / list / rename / delete
+        ├── rag.ts            # query rewrite, retrieval, prompt, citations
+        ├── gemini.ts         # Gemini client
+        └── storage.ts        # safe file paths under UPLOAD_DIR
 ```
 
 ---
 
-## Dependencies
+## Setup
 
-- **Python**: `3.9+`
-- **Frontend & Web Framework**: `streamlit`
-- **LLM API**: `google-genai` (Gemini API)
-- **Database & Auth**: `supabase`
-- **Embeddings & NLP**: `sentence-transformers`, `langchain-text-splitters`
-- **PDF Processing**: `pypdf`
-- **Vector Store (Local/CLI)**: `chromadb`
-- **Environment & Utilities**: `python-dotenv`
+**Requirements:** Node.js 20+ and Docker.
 
----
-
-## Setup & Configuration
-
-### 1. Environment Setup
-
-Clone the repository and install requirements inside a virtual environment:
+### 1. Install dependencies
 
 ```bash
-# Create virtual environment
-python -m venv .venv
-
-# Activate virtual environment
-# On Windows (PowerShell):
-.venv\Scripts\activate
-# On Linux/macOS:
-source .venv/bin/activate
-
-# Install dependencies
-pip install streamlit google-genai supabase sentence-transformers langchain-text-splitters pypdf chromadb python-dotenv
+npm install
 ```
 
-### 2. Configuration Files
+### 2. Start PostgreSQL
 
-#### A. Google Gemini API Key (`.env`)
-Create a `.env` file in the root directory:
+```bash
+docker compose up -d
+```
+
+This starts `pgvector/pgvector:pg17` on **localhost:15432** (a non-default port, to avoid clashing with any local PostgreSQL) and applies `db/schema.sql` on first start. To reset the database: `docker compose down -v && docker compose up -d`.
+
+### 3. Configure environment
+
+Copy `.env.example` to `.env` and fill in:
+
 ```env
-GEMINI_API_KEY=your_gemini_api_key_here
+DATABASE_URL=postgres://rag:rag@localhost:15432/rag
+AUTH_SECRET=<long random string, e.g. from `npx auth secret`>
+GEMINI_API_KEY=<your Gemini API key>
+UPLOAD_DIR=uploads
 ```
 
-#### B. Supabase Credentials (`.streamlit/secrets.toml`)
-Create `.streamlit/secrets.toml` with your Supabase credentials:
-```toml
-SUPABASE_URL="https://your-supabase-project.supabase.co"
-SUPABASE_KEY="your-supabase-publishable-or-anon-key"
+### 4. Run
+
+```bash
+npm run dev          # development, http://localhost:3000
+# or
+npm run build && npm start
 ```
 
-### 3. Supabase Backend Requirements
-
-The application expects the following setup in your Supabase project:
-- **Storage Bucket**: A bucket named `pdfs` with appropriate upload/read policies.
-- **Table (`documents`)**: Table containing columns `id`, `user_id`, `content`, `embedding` (vector), `source`, `page`, and `content_hash`.
-- **RPC Function (`match_documents`)**: PostgreSQL function taking `query_embedding` and `match_count` parameters to return matching document rows sorted by similarity.
+1. Sign up, then log in.
+2. Upload PDFs in the sidebar and click **Process PDF**. The first upload downloads the embedding model (~90 MB) once.
+3. Chat with your documents.
 
 ---
 
-## Usage
+## Retrieval evaluation
 
-### Running the Web Application (Streamlit)
-
-Start the main application:
+Upload the three PDFs in `documents/` with a user account, then run:
 
 ```bash
-streamlit run app.py
+npm run eval -- --email you@example.com          # Hit@3
+npm run eval -- --email you@example.com --k 5    # Hit@5
 ```
 
-1. Open your browser at `http://localhost:8501`.
-2. Sign up for a new account or log in with existing credentials.
-3. Upload PDF documents using the sidebar and click **Process PDF**.
-4. Start chatting with your documents in the main chat feed.
+## Scripts
 
-### Running Retrieval Evaluation
-
-To test retrieval recall metrics (`Hit@k`) using the evaluation dataset in `evaluate_rag.py`:
-
-```bash
-python evaluate_rag.py
-```
-
-*Note: Requires valid test user credentials set inside `evaluate_rag.py` and target documents uploaded to Supabase.*
-
-### Running CLI Mode (Local ChromaDB)
-
-To run the command-line interface using local files in `documents/` and local ChromaDB storage:
-
-```bash
-python pdf_reader.py
-```
+| Script | What it does |
+| --- | --- |
+| `npm run dev` | Next.js dev server |
+| `npm run build` / `npm start` | Production build / server |
+| `npm run lint` | TypeScript type-check |
+| `npm run db:up` | `docker compose up -d` |
+| `npm run eval` | Hit@k retrieval evaluation |
 
 ---
 
-## Notes & Architecture Details
+## Notes
 
-- **Grounding**: The assistant is strictly instructed to answer only from retrieved document chunks and outputs `"I don't know based on the provided document."` when the information is unavailable.
-- **Query Rewriting**: Contextual follow-up questions are rewritten into standalone search queries via `gemini-2.5-flash` before vector retrieval.
-- **Clickable Page References**: Document citations automatically convert into signed URLs with page anchors (`#page=N`) to open PDFs directly at the relevant page.
+- **Grounding**: the assistant answers only from retrieved chunks and replies `"I don't know based on the provided document."` when the answer isn't there.
+- **Privacy**: retrieval, file downloads, rename and delete are all filtered by the signed-in user's id.
+- **Chat history** lives in the browser tab (like the original app) and is not stored in the database.
+- **Scanned PDFs** without a text layer are rejected with an error, because there is no text to index.
