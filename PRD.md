@@ -1,3 +1,5 @@
+> **Historical document.** This PRD describes the original Streamlit + ChromaDB/Supabase version of the app. The app has since been rebuilt with Next.js (React) and PostgreSQL + pgvector; see [README.md](README.md) for the current architecture.
+
 # Product Requirement Document (PRD): Streamlit UI for PDF RAG Assistant
 
 ## 1. Project Overview

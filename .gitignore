@@ -10,3 +10,11 @@ __pycache__/
 *.pyc
 chroma_db/
 .streamlit/
+
+# Node / Next.js
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env*.local
+uploads/
